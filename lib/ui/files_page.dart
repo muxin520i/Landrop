@@ -4,7 +4,76 @@ import 'package:share_plus/share_plus.dart';
 
 import '../core/received_files.dart';
 
-/// 管理已接收的文件：查看、打开、删除。
+enum FileKind { all, image, video, doc, archive, other }
+
+FileKind fileKindOf(String ext) {
+  const images = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp'};
+  const videos = {'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', '3gp'};
+  const docs = {
+    'pdf',
+    'doc',
+    'docx',
+    'xls',
+    'xlsx',
+    'csv',
+    'ppt',
+    'pptx',
+    'txt',
+    'md',
+  };
+  const archives = {'zip', 'rar', '7z', 'tar', 'gz'};
+  if (images.contains(ext)) return FileKind.image;
+  if (videos.contains(ext)) return FileKind.video;
+  if (docs.contains(ext)) return FileKind.doc;
+  if (archives.contains(ext)) return FileKind.archive;
+  return FileKind.other;
+}
+
+String fileKindLabel(FileKind kind) {
+  switch (kind) {
+    case FileKind.all:
+      return '全部';
+    case FileKind.image:
+      return '图片';
+    case FileKind.video:
+      return '视频';
+    case FileKind.doc:
+      return '文档';
+    case FileKind.archive:
+      return '压缩包';
+    case FileKind.other:
+      return '其他';
+  }
+}
+
+/// 按文件名与类型筛选。查询串为空、类型为 all 时原样返回。
+List<ReceivedFile> filterReceivedFiles(
+  List<ReceivedFile> all,
+  String query,
+  FileKind kind,
+) {
+  final q = query.trim().toLowerCase();
+  return all.where((f) {
+    if (q.isNotEmpty && !f.name.toLowerCase().contains(q)) return false;
+    if (kind == FileKind.all) return true;
+    return fileKindOf(f.extension) == kind;
+  }).toList();
+}
+
+/// 按修改时间分组：今天 / 昨天 / 本周 / 本月 / 更早。
+String fileGroupLabel(DateTime time, {DateTime? now}) {
+  final current = now ?? DateTime.now();
+  final today = DateTime(current.year, current.month, current.day);
+  final day = DateTime(time.year, time.month, time.day);
+  final diff = today.difference(day).inDays;
+  if (diff <= 0) return '今天';
+  if (diff == 1) return '昨天';
+  if (diff < 7) return '本周';
+  if (diff < 30) return '本月';
+  return '更早';
+}
+
+/// 管理已接收的文件：搜索、按类型筛选、按日期分组、批量分享与删除。
 class FilesPage extends StatefulWidget {
   const FilesPage({super.key});
 
@@ -15,6 +84,9 @@ class FilesPage extends StatefulWidget {
 class _FilesPageState extends State<FilesPage> {
   List<ReceivedFile>? _files;
   bool _busy = false;
+
+  String _query = '';
+  FileKind _kind = FileKind.all;
 
   /// 多选模式：长按任意文件进入，标题栏变成「已选 N 项」。
   bool _selecting = false;
@@ -32,8 +104,14 @@ class _FilesPageState extends State<FilesPage> {
     setState(() => _files = files);
   }
 
+  List<ReceivedFile> get _filtered =>
+      filterReceivedFiles(_files ?? const <ReceivedFile>[], _query, _kind);
+
   int get _totalBytes =>
       (_files ?? const <ReceivedFile>[]).fold(0, (sum, f) => sum + f.size);
+
+  int get _filteredBytes =>
+      _filtered.fold<int>(0, (sum, f) => sum + f.size);
 
   Rect _shareOrigin() {
     final box = context.findRenderObject() as RenderBox?;
@@ -118,22 +196,36 @@ class _FilesPageState extends State<FilesPage> {
   }
 
   void _toggleSelectAll() {
-    final all = _files ?? const <ReceivedFile>[];
+    final visible = _filtered;
     setState(() {
-      if (_selected.length == all.length) {
-        _selected.clear();
+      final allSelected = visible.every((f) => _selected.contains(f.path));
+      if (allSelected) {
+        _selected.removeAll(visible.map((e) => e.path));
       } else {
-        _selected
-          ..clear()
-          ..addAll(all.map((e) => e.path));
+        _selected.addAll(visible.map((e) => e.path));
       }
+      if (_selected.isEmpty) _selecting = false;
     });
   }
 
+  Future<void> _shareSelected() async {
+    final targets =
+        _filtered.where((f) => _selected.contains(f.path)).toList();
+    if (targets.isEmpty) return;
+    try {
+      await Share.shareXFiles(
+        targets.map((f) => XFile(f.path)).toList(),
+        subject: targets.length == 1 ? targets.first.name : '${targets.length} 个文件',
+        sharePositionOrigin: _shareOrigin(),
+      );
+    } catch (e) {
+      _snack('分享失败：$e');
+    }
+  }
+
   Future<void> _deleteSelected() async {
-    final targets = (_files ?? const <ReceivedFile>[])
-        .where((f) => _selected.contains(f.path))
-        .toList();
+    final targets =
+        _filtered.where((f) => _selected.contains(f.path)).toList();
     if (targets.isEmpty) return;
 
     final bytes = targets.fold<int>(0, (sum, f) => sum + f.size);
@@ -197,8 +289,23 @@ class _FilesPageState extends State<FilesPage> {
   Widget build(BuildContext context) {
     final files = _files;
     final scheme = Theme.of(context).colorScheme;
+    final filtered = _filtered;
+
+    // 扁平成「分组头 + 文件」的列表，ListView.builder 直接按 index 取
+    final entries = <Object>[];
+    String? group;
+    for (final f in filtered) {
+      final g = fileGroupLabel(f.modified);
+      if (g != group) {
+        entries.add(g);
+        group = g;
+      }
+      entries.add(f);
+    }
 
     final total = files?.length ?? 0;
+    final allVisibleSelected = filtered.isNotEmpty &&
+        filtered.every((f) => _selected.contains(f.path));
 
     return Scaffold(
       appBar: AppBar(
@@ -213,8 +320,8 @@ class _FilesPageState extends State<FilesPage> {
         actions: [
           if (_selecting)
             TextButton(
-              onPressed: total == 0 ? null : _toggleSelectAll,
-              child: Text(_selected.length == total ? '取消全选' : '全选'),
+              onPressed: filtered.isEmpty ? null : _toggleSelectAll,
+              child: Text(allVisibleSelected ? '取消全选' : '全选'),
             ),
           if (!_selecting && total > 0)
             IconButton(
@@ -229,63 +336,206 @@ class _FilesPageState extends State<FilesPage> {
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: scheme.error,
-                    foregroundColor: scheme.onError,
-                    minimumSize: const Size.fromHeight(46),
-                  ),
-                  onPressed: (_selected.isEmpty || _busy)
-                      ? null
-                      : _deleteSelected,
-                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                  label: Text('删除 ${_selected.length} 个文件'),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(46),
+                        ),
+                        onPressed: (_selected.isEmpty || _busy)
+                            ? null
+                            : _shareSelected,
+                        icon: const Icon(Icons.ios_share_rounded, size: 19),
+                        label: Text('分享 ${_selected.length} 项'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: scheme.error,
+                          foregroundColor: scheme.onError,
+                          minimumSize: const Size.fromHeight(46),
+                        ),
+                        onPressed: (_selected.isEmpty || _busy)
+                            ? null
+                            : _deleteSelected,
+                        icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                        label: Text('删除 ${_selected.length} 项'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             )
           : null,
       body: files == null
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
-          : files.isEmpty
-              ? const _EmptyFiles()
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
-                    itemCount: files.length + 1,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
-                    itemBuilder: (context, index) {
-                      if (index == 0) {
-                        return Padding(
-                          padding: const EdgeInsets.only(left: 4, bottom: 2),
-                          child: Text(
-                            '${files.length} 个文件 · 共 ${formatBytes(_totalBytes)}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: scheme.onSurfaceVariant,
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+                  child: TextField(
+                    onChanged: (v) => setState(() => _query = v),
+                    textInputAction: TextInputAction.search,
+                    style: const TextStyle(fontSize: 13.5),
+                    decoration: InputDecoration(
+                      hintText: '搜索文件名',
+                      hintStyle: TextStyle(
+                        fontSize: 13.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      prefixIcon: Icon(
+                        Icons.search_rounded,
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清除',
+                              icon: const Icon(Icons.cancel_rounded, size: 17),
+                              onPressed: () {
+                                FocusScope.of(context).unfocus();
+                                setState(() => _query = '');
+                              },
                             ),
-                          ),
-                        );
-                      }
-                      final file = files[index - 1];
-                      final selected = _selected.contains(file.path);
-                      return _FileTile(
-                        file: file,
-                        selecting: _selecting,
-                        selected: selected,
-                        onTap: _selecting
-                            ? () => _toggle(file)
-                            : () => _open(file),
-                        onLongPress: _selecting
-                            ? () => _toggle(file)
-                            : () => _enterSelect(file),
-                        onDelete: (_busy || _selecting)
-                            ? null
-                            : () => _delete(file),
-                      );
-                    },
+                      isDense: true,
+                      contentPadding:
+                          const EdgeInsets.symmetric(vertical: 11),
+                      filled: true,
+                      fillColor: scheme.surfaceContainerHighest.withOpacity(0.6),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
                   ),
                 ),
+                SizedBox(
+                  height: 46,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+                    children: [
+                      for (final kind in FileKind.values) ...[
+                        _FilterChip(
+                          label: fileKindLabel(kind),
+                          active: _kind == kind,
+                          onTap: () => setState(() => _kind = kind),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: files.isEmpty
+                      ? const _EmptyFiles()
+                      : filtered.isEmpty
+                          ? const _NoMatch()
+                          : RefreshIndicator(
+                              onRefresh: _load,
+                              child: ListView.builder(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 4, 14, 20),
+                                itemCount: entries.length + 1,
+                                itemBuilder: (context, index) {
+                                  if (index == 0) {
+                                    return Padding(
+                                      padding: const EdgeInsets.only(
+                                          left: 4, bottom: 6),
+                                      child: Text(
+                                        _query.isEmpty && _kind == FileKind.all
+                                            ? '${filtered.length} 个文件 · 共 ${formatBytes(_filteredBytes)}'
+                                            : '筛选出 ${filtered.length} 个 · ${formatBytes(_filteredBytes)}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                  final entry = entries[index - 1];
+                                  if (entry is String) {
+                                    return Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          4, 10, 4, 7),
+                                      child: Text(
+                                        entry,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                  final file = entry as ReceivedFile;
+                                  final selected =
+                                      _selected.contains(file.path);
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: _FileTile(
+                                      file: file,
+                                      selecting: _selecting,
+                                      selected: selected,
+                                      onTap: _selecting
+                                          ? () => _toggle(file)
+                                          : () => _open(file),
+                                      onLongPress: _selecting
+                                          ? () => _toggle(file)
+                                          : () => _enterSelect(file),
+                                      onDelete: (_busy || _selecting)
+                                          ? null
+                                          : () => _delete(file),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+class _FilterChip extends StatelessWidget {
+  const _FilterChip({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: active
+          ? scheme.primary.withOpacity(0.14)
+          : scheme.surfaceContainerHighest.withOpacity(0.55),
+      borderRadius: BorderRadius.circular(9),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              color: active ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -432,6 +682,32 @@ class _EmptyFiles extends StatelessWidget {
               height: 1.6,
               color: scheme.onSurfaceVariant,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NoMatch extends StatelessWidget {
+  const _NoMatch();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.search_off_rounded,
+            size: 40,
+            color: scheme.onSurfaceVariant.withOpacity(0.6),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '没有匹配的文件',
+            style: TextStyle(fontSize: 13.5, color: scheme.onSurfaceVariant),
           ),
         ],
       ),

@@ -250,6 +250,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> _sendQueue = Future<void>.value();
 
+  /// 用户点了取消的消息 id。分片循环每一轮都会查这里。
+  final Set<String> _cancelRequested = {};
+
   /// 当前传输速度（字节/秒），没在传或还没采到样本时返回 null。
   double? speedOf(String messageId) {
     final bps = _speed[messageId]?.bps;
@@ -415,6 +418,16 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _runSend(ChatMessage message, PeerDevice peer) async {
+    // 排到这一条时已经被取消：直接跳过，不用再起连接
+    if (_cancelRequested.remove(message.id)) {
+      _replaceMessage(
+        message.id,
+        (m) => m.copyWith(status: MessageStatus.failed, error: '已取消'),
+      );
+      unawaited(_store.save(messages));
+      notifyListeners();
+      return;
+    }
     _replaceMessage(
       message.id,
       (m) => m.copyWith(status: MessageStatus.transferring, progress: 0),
@@ -429,10 +442,16 @@ class AppState extends ChangeNotifier {
         senderAlias: identity.alias,
         senderId: identity.id,
         onProgress: (p) => _onProgress(message.id, p),
+        isCancelled: () => _cancelRequested.contains(message.id),
       );
       _replaceMessage(
         message.id,
         (m) => m.copyWith(status: MessageStatus.success, progress: 1),
+      );
+    } on TransferCancelled {
+      _replaceMessage(
+        message.id,
+        (m) => m.copyWith(status: MessageStatus.failed, error: '已取消'),
       );
     } catch (e) {
       _replaceMessage(
@@ -443,9 +462,72 @@ class AppState extends ChangeNotifier {
         ),
       );
     } finally {
+      _cancelRequested.remove(message.id);
       _endTransfer();
       unawaited(_store.save(messages));
     }
+  }
+
+  /// 队列页展示用：进行中、排队中、失败的发送任务。
+  List<ChatMessage> get queueMessages {
+    final list = messages
+        .where((m) =>
+            m.isOutgoing &&
+            m.peerId != webPeerId &&
+            (m.status == MessageStatus.transferring ||
+                m.status == MessageStatus.waiting ||
+                m.status == MessageStatus.failed))
+        .toList();
+    // 失败记录可能攒得很多，页面上只留最近 50 条
+    if (list.length <= 50) return list;
+    return list.sublist(list.length - 50);
+  }
+
+  /// 取消一条发送。排队中的立刻置为已取消；进行中的等当前分片传完即停。
+  void cancelSend(String id) {
+    final index = messages.indexWhere((m) => m.id == id);
+    if (index < 0) return;
+    final message = messages[index];
+    if (!message.isOutgoing || message.peerId == webPeerId) return;
+
+    _cancelRequested.add(id);
+    if (message.status == MessageStatus.waiting) {
+      _replaceMessage(
+        id,
+        (m) => m.copyWith(status: MessageStatus.failed, error: '已取消'),
+      );
+      unawaited(_store.save(messages));
+    }
+    notifyListeners();
+  }
+
+  /// 暂停全部：等同逐个取消，已传的字节留在对端，继续时从断点续传。
+  void pauseAllSends() {
+    final targets = messages
+        .where((m) =>
+            m.isOutgoing &&
+            m.peerId != webPeerId &&
+            (m.status == MessageStatus.transferring ||
+                m.status == MessageStatus.waiting))
+        .toList();
+    for (final m in targets) {
+      cancelSend(m.id);
+    }
+  }
+
+  /// 把所有失败的发送重新排进队列，串行执行，不阻塞界面。
+  void retryAllFailed() {
+    final targets = messages
+        .where((m) =>
+            m.isOutgoing &&
+            m.peerId != webPeerId &&
+            m.status == MessageStatus.failed)
+        .toList();
+    for (final m in targets) {
+      _cancelRequested.remove(m.id);
+      _sendQueue = _sendQueue.then((_) => retryMessage(m));
+    }
+    notifyListeners();
   }
 
   Future<void> retryMessage(ChatMessage message) async {

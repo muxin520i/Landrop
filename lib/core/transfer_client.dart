@@ -12,6 +12,11 @@ class TransferException implements Exception {
   String toString() => message;
 }
 
+/// 用户主动取消。与网络失败区分开，界面上不显示成「传输中断」。
+class TransferCancelled extends TransferException {
+  TransferCancelled() : super('已取消');
+}
+
 /// 发送端：把文件切成固定大小的分片，逐片 POST 到对端。
 ///
 /// 每片都带绝对偏移，链路抖动时重新向对端查询已收字节数并从该处续传，
@@ -25,6 +30,7 @@ class TransferClient {
     required String senderAlias,
     required String senderId,
     required void Function(double progress) onProgress,
+    bool Function()? isCancelled,
   }) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -58,6 +64,8 @@ class TransferClient {
 
       var retries = 0;
       while (offset < total) {
+        // 每片开始前检查一次：取消最多等当前 2 MB 分片传完
+        if (isCancelled?.call() == true) throw TransferCancelled();
         final end = (offset + Protocol.chunkSize).clamp(0, total).toInt();
         try {
           final received = await _sendChunk(
@@ -77,6 +85,7 @@ class TransferClient {
             throw TransferException('传输中断：$e');
           }
           await Future<void>.delayed(Duration(milliseconds: 300 * retries));
+          if (isCancelled?.call() == true) throw TransferCancelled();
           // 断链后重新握手，拿到对端真实已收字节数再续传
           offset = await _init(
             client: client,

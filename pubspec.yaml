@@ -2,7 +2,7 @@ name: landrop
 description: 局域网文件互传 - 同一 Wi-Fi 下手机之间直接传输文件，不经过服务器。
 publish_to: 'none'
 
-version: 1.1.2+10
+version: 1.2.0+11
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -15,6 +15,7 @@ dependencies:
   file_picker: ^8.1.7
   path_provider: ^2.1.5
   share_plus: ^10.1.2
+  video_player: ^2.9.2
   device_info_plus: ^11.1.0
   uuid: ^4.5.1
   intl: ^0.19.0

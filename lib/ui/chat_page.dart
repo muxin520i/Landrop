@@ -11,6 +11,8 @@ import '../state/app_state.dart';
 import 'files_page.dart';
 import 'manual_connect_sheet.dart';
 import 'my_qr_sheet.dart';
+import 'preview_page.dart';
+import 'queue_page.dart';
 import 'scan_page.dart';
 import 'settings_page.dart';
 import 'widgets/device_bar.dart';
@@ -105,6 +107,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'settings', child: Text('设置')),
               PopupMenuItem(value: 'manual', child: Text('手动输入 IP')),
               PopupMenuItem(value: 'files', child: Text('管理文件')),
+              PopupMenuItem(value: 'queue', child: Text('传输队列')),
               PopupMenuDivider(),
               PopupMenuItem(value: 'clear', child: Text('清空记录')),
             ],
@@ -355,6 +358,24 @@ class _ChatPageState extends State<ChatPage> {
 
     if (!message.isDone) return;
 
+    // 图片、视频直接在 App 内看，图片可缩放、可左右滑动切换
+    if (isPreviewable(message.fileName)) {
+      final media = app.messages
+          .where((m) =>
+              !m.isText && m.localPath != null && isPreviewable(m.fileName))
+          .toList();
+      final index = media.indexWhere((m) => m.id == message.id);
+      if (index >= 0) {
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => PreviewPage(items: media, initialIndex: index),
+            fullscreenDialog: true,
+          ),
+        );
+        return;
+      }
+    }
+
     final box = context.findRenderObject() as RenderBox?;
     final origin =
         box == null ? Rect.zero : box.localToGlobal(Offset.zero) & box.size;
@@ -481,6 +502,10 @@ class _ChatPageState extends State<ChatPage> {
       case 'files':
         await Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => const FilesPage()),
+        );
+      case 'queue':
+        await Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const QueuePage()),
         );
       case 'clear':
         final ok = await showDialog<bool>(
