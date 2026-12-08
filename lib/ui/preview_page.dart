@@ -217,22 +217,55 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-class _ImageView extends StatelessWidget {
+class _ImageView extends StatefulWidget {
   const _ImageView({required this.path, required this.name});
 
   final String path;
   final String name;
 
   @override
+  State<_ImageView> createState() => _ImageViewState();
+}
+
+class _ImageViewState extends State<_ImageView> {
+  final TransformationController _controller = TransformationController();
+  bool _zoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onTransform);
+  }
+
+  void _onTransform() {
+    final zoomed = _controller.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed && mounted) {
+      setState(() => _zoomed = zoomed);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onTransform);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return InteractiveViewer(
+      transformationController: _controller,
       minScale: 1,
       maxScale: 4,
+      // 没放大时不接管单指拖动，否则会和左右翻页抢手势；
+      // 放大之后才允许平移，双指缩放始终可用。
+      panEnabled: _zoomed,
       child: SizedBox.expand(
         child: Image.file(
-          File(path),
+          File(widget.path),
           fit: BoxFit.contain,
-          errorBuilder: (_, __, ___) => _Broken(name: name, path: path),
+          errorBuilder: (_, __, ___) =>
+              _Broken(name: widget.name, path: widget.path),
         ),
       ),
     );
@@ -322,7 +355,6 @@ class _VideoViewState extends State<_VideoView> {
           } else {
             controller.play();
           }
-          setState(() {});
         },
         child: Stack(
           alignment: Alignment.center,
@@ -331,20 +363,26 @@ class _VideoViewState extends State<_VideoView> {
               aspectRatio: controller.value.aspectRatio,
               child: VideoPlayer(controller),
             ),
-            if (!controller.value.isPlaying)
-              Container(
-                width: 62,
-                height: 62,
-                decoration: const BoxDecoration(
-                  color: Color(0x66000000),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  color: Colors.white,
-                  size: 38,
-                ),
-              ),
+            // 播放/暂停图标跟着播放器状态走：缓冲、播完都会自动更新
+            ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: controller,
+              builder: (context, value, _) {
+                if (value.isPlaying) return const SizedBox.shrink();
+                return Container(
+                  width: 62,
+                  height: 62,
+                  decoration: const BoxDecoration(
+                    color: Color(0x66000000),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: 38,
+                  ),
+                );
+              },
+            ),
             Positioned(
               left: 0,
               right: 0,
